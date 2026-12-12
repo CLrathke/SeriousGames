@@ -86,11 +86,11 @@ COMANDOS = (
     # "back" costuma ser confundido pelo Vosk com "bat/bag/pack".
     # Essas variantes tambem sao aceitas como re.
     ("reverse", ("reverse", "back", "bat", "bag", "pack", "backward",
-                "re", "volta")),
-    ("go", ("go", "forward", "avanca", "avance", "anda")),
-    ("left", ("left",)),
-    ("right", ("right",)),
-    ("stop", ("stop", "parar", "pare", "pausa", "parado")),
+                "re", "volta", "tras")),
+    ("go", ("go", "forward", "avanca", "avance", "anda", "frente", "vai")),
+    ("left", ("left", "esquerda")),
+    ("right", ("right", "direita")),
+    ("stop", ("stop", "parar", "pare", "pausa", "parado", "para")),
     ("start", ("start", "inicia", "iniciar", "comeca", "comecar")),
 )
 
@@ -210,9 +210,11 @@ def loop_texto():
 # Comandos reconhecidos pelo Vosk. Restringir o vocabulario melhora muito a
 # precisao (ideia de vosk_commands.py): o reconhecedor so tenta essas palavras.
 COMANDOS_VOSK = ["go", "back", "bat", "bag", "pack", "reverse",
-                 "left", "right", "stop", "start"]
+                 "left", "right", "stop", "start",
+                 "frente", "vai", "anda", "avanca", "tras", "re", "volta",
+                 "esquerda", "direita", "para", "pare", "parar"]
 MIN_CONFIDENCE = 0.55
-DEBOUNCE_SEC = 0.2
+DEBOUNCE_SEC = 0.08
 FAST_MODE = True
 
 
@@ -329,7 +331,7 @@ def loop_vosk(caminho_modelo, mic_device=None):
             if dev != device_index:
                 print(f"[vosk] tentando microfone padrao (device {dev})...")
             with sd.RawInputStream(samplerate=sample_rate,
-                                   blocksize=sample_rate // 4,
+                                   blocksize=sample_rate // 8,
                                    dtype="int16", channels=1,
                                    device=dev,
                                    callback=callback):
@@ -425,7 +427,7 @@ def main():
                    help="IP do Unity/Quest na rede (padrao 127.0.0.1)")
     p.add_argument("--udp-port", type=int, default=5006,
                    help="Porta do AdaptadorVozUdp (padrao 5006)")
-    p.add_argument("--hz", type=float, default=50.0,
+    p.add_argument("--hz", type=float, default=100.0,
                    help="Pacotes por segundo (padrao 50; maior = menor latencia)")
     p.add_argument("--motor", default="auto",
                    choices=["auto", "vosk", "google", "texto"])
