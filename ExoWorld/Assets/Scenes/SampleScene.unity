@@ -629,7 +629,6 @@ GameObject:
   - component: {fileID: 68409552}
   - component: {fileID: 68409551}
   - component: {fileID: 68409553}
-  - component: {fileID: 68409554}
   m_Layer: 0
   m_Name: Item
   m_TagString: Untagged
@@ -739,28 +738,7 @@ MonoBehaviour:
   m_Image: {fileID: 1839078791}
   m_RectTransform: {fileID: 68409550}
   m_Toggle: {fileID: 68409552}
---- !u!114 &68409554
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 68409549}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 306cc8c2b49d7114eaa3623786fc2126, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.LayoutElement
-  m_IgnoreLayout: 0
-  m_MinWidth: -1
-  m_MinHeight: -1
-  m_PreferredWidth: -1
-  m_PreferredHeight: 46
-  m_FlexibleWidth: -1
-  m_FlexibleHeight: -1
-  m_LayoutPriority: 1
-  m_MaxWidth: -1
-  m_MaxHeight: -1
+
 --- !u!1 &76166365
 GameObject:
   m_ObjectHideFlags: 0
@@ -26418,7 +26396,6 @@ GameObject:
   - component: {fileID: 1741468851}
   - component: {fileID: 1741468853}
   - component: {fileID: 1741468852}
-  - component: {fileID: 1741468854}
   m_Layer: 0
   m_Name: Item
   m_TagString: Untagged
@@ -26512,28 +26489,7 @@ MonoBehaviour:
     m_PersistentCalls:
       m_Calls: []
   m_IsOn: 0
---- !u!114 &1741468854
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1741468850}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 11500000, guid: 306cc8c2b49d7114eaa3623786fc2126, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.LayoutElement
-  m_IgnoreLayout: 0
-  m_MinWidth: -1
-  m_MinHeight: -1
-  m_PreferredWidth: -1
-  m_PreferredHeight: 46
-  m_FlexibleWidth: -1
-  m_FlexibleHeight: -1
-  m_LayoutPriority: 1
-  m_MaxWidth: -1
-  m_MaxHeight: -1
+
 --- !u!1001 &1746935145
 PrefabInstance:
   m_ObjectHideFlags: 0
