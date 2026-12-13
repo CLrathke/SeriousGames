@@ -1067,8 +1067,12 @@ class App:
             self.root.after(800, self.conectar)
         else:
             self.q.put(("status", "Conecte o headset e calibre a IMU", YELLOW))
+        # Garante que a janela apareca e seja redesenhada no macOS.
+        self.root.geometry("760x560")
+        self.root.deiconify()
+        self.root.update_idletasks()
+        self.root.update()
         self.root.lift()
-        self.root.attributes("-topmost", True)
         # Mantém a janela à frente do Unity: o gizmo precisa estar sempre visível.
         self.root.after(1500, lambda: self.root.attributes("-topmost", True))
 
