@@ -36,6 +36,7 @@ public class ControleExo : MonoBehaviour
     private RoteadorEntrada roteador;
     private AdaptadorVozUdp voz;
     private EegUdpReceiver eeg;
+    private AdaptadorImuUdp imu;
     private VRCross.CadeiraC400Controller cadeira;
     private CameraHeightFix cameraFix;
     public VRCross.Controle.CalibradorImuRemoto Calibrador { get; private set; }
@@ -71,10 +72,15 @@ public class ControleExo : MonoBehaviour
         voz.id = "Voz";
         voz.ativo = false;
 
+        imu = GetComponent<AdaptadorImuUdp>();
+        if (imu == null) imu = gameObject.AddComponent<AdaptadorImuUdp>();
+        imu.id = "IMU";
+        imu.ativo = false;
+
         Calibrador = GetComponent<VRCross.Controle.CalibradorImuRemoto>();
         if (Calibrador == null) Calibrador = gameObject.AddComponent<VRCross.Controle.CalibradorImuRemoto>();
 
-        roteador.dispositivos = new List<MonoBehaviour> { voz };
+        roteador.dispositivos = new List<MonoBehaviour> { voz, imu };
     }
 
     private void Start()
@@ -97,22 +103,22 @@ public class ControleExo : MonoBehaviour
         if (locomotion == null) return;
 
         bool usarVoz = modo == ModoControleExo.Voz;
-        bool usarEmotiv = modo == ModoControleExo.Emotiv;
+        bool usarImu = modo == ModoControleExo.Emotiv;
 
         if (voz != null) voz.ativo = usarVoz;
-        if (roteador != null) roteador.ativo = usarVoz;
+        if (imu != null) imu.ativo = usarImu;
+        if (roteador != null) roteador.ativo = usarVoz || usarImu;
 
-        locomotion.entradaModular = usarVoz ? roteador : null;
-        locomotion.usarEeg = usarEmotiv;
+        locomotion.entradaModular = (usarVoz || usarImu) ? roteador : null;
+        locomotion.usarEeg = false;
 
-        if (usarEmotiv)
+        if (usarImu)
         {
-            if (eeg == null)
-            {
-                eeg = locomotion.GetComponent<EegUdpReceiver>();
-                if (eeg == null) eeg = locomotion.gameObject.AddComponent<EegUdpReceiver>();
-            }
-            locomotion.eegReceiver = eeg;
+            roteador.perfil = CriarPerfilImu();
+        }
+        else if (usarVoz)
+        {
+            roteador.perfil = CriarPerfilVoz();
         }
 
         AtualizarCadeira();
@@ -160,7 +166,7 @@ public class ControleExo : MonoBehaviour
             cadeira.locomotion = locomotion;
             // Mesmos valores usados na cena do VR_Cros.
             cadeira.girarParado = true;
-            cadeira.velocidadeGiro = 9f;
+            cadeira.velocidadeGiro = 16f;
             cadeira.zonaMortaGiro = 8f;
             cadeira.volumeMaximo = 0.16f;
             cadeira.velocidadeParaVolumeMaximo = 1.2f;
@@ -197,7 +203,7 @@ public class ControleExo : MonoBehaviour
         var rigTransform = locomotion.rig != null ? locomotion.rig : locomotion.transform;
         locomotion.bodyRadius = usarCadeira ? 0.70f : 0.3f;
         // Giro ~70% mais lento na cadeira (também para voz/EMOTIV via ApplyTurn).
-        locomotion.eegTurnSpeed = usarCadeira ? 9f : 6f;
+        locomotion.eegTurnSpeed = 16f;
         var controller = rigTransform.GetComponent<CharacterController>();
         if (controller != null)
         {
@@ -272,6 +278,19 @@ public class ControleExo : MonoBehaviour
             new PerfilEntrada.Mapeamento { origem = "Voz", sinal = "forward", acao = AcaoEntrada.MovimentoY, escala = 1f, zonaMorta = 0f },
             new PerfilEntrada.Mapeamento { origem = "Voz", sinal = "backward", acao = AcaoEntrada.MovimentoY, escala = -1f, zonaMorta = 0f },
             new PerfilEntrada.Mapeamento { origem = "Voz", sinal = "turn", acao = AcaoEntrada.Giro, escala = 1f, zonaMorta = 0f }
+        };
+        return perfil;
+    }
+
+    private static PerfilEntrada CriarPerfilImu()
+    {
+        var perfil = ScriptableObject.CreateInstance<PerfilEntrada>();
+        perfil.name = "PerfilImuExoWorld";
+        perfil.mapeamentos = new List<PerfilEntrada.Mapeamento>
+        {
+            new PerfilEntrada.Mapeamento { origem = "IMU", sinal = "pitch", acao = AcaoEntrada.MovimentoY, escala = 1f, zonaMorta = 0.15f },
+            new PerfilEntrada.Mapeamento { origem = "IMU", sinal = "yaw", acao = AcaoEntrada.Giro, escala = 1f, zonaMorta = 0.15f },
+            new PerfilEntrada.Mapeamento { origem = "IMU", sinal = "turn", acao = AcaoEntrada.Giro, escala = 1f, zonaMorta = 0.15f }
         };
         return perfil;
     }
