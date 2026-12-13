@@ -2129,7 +2129,7 @@ def main():
                          f"(padrao {CMD_PORT})")
     ap.add_argument("--teste", action="store_true",
                     help="Modo manual, sem headset")
-    ap.add_argument("--somente-mot", action="store_true",
+    ap.add_argument("--somente-mot", action="store_true", default=True,
                     help="Usa apenas o stream 'mot' (IMU), como controle_imu.py; "
                          "nao inscreve nem usa imagetica ('com')")
     ap.add_argument("--pitch-limiar", type=float, default=0.15,

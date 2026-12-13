@@ -267,7 +267,15 @@ public class DirectLocomotion : MonoBehaviour
 
         if (!usarEeg) return;
         if (eegReceiver == null) return;
-        if (!eegReceiver.Fresh) return;
+        if (!eegReceiver.Fresh)
+        {
+            // Loga uma vez por segundo para não spammar.
+            if (Time.frameCount % 60 == 0)
+                Debug.Log("[EEG] sem pacote recente (Fresh=false), port=" + eegReceiver.port);
+            return;
+        }
+        if (Time.frameCount % 60 == 0)
+            Debug.Log("[EEG] Fresh=true Forward=" + eegReceiver.Forward + " Turn=" + eegReceiver.Turn);
 
         // v4: yaw/pitch/roll já são aplicados no Camera Offset pelo
         // CameraHeightFix. Só o fallback v3 usa o giro binário aqui.

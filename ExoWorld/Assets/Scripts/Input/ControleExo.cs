@@ -160,7 +160,7 @@ public class ControleExo : MonoBehaviour
             cadeira.locomotion = locomotion;
             // Mesmos valores usados na cena do VR_Cros.
             cadeira.girarParado = true;
-            cadeira.velocidadeGiro = 30f;
+            cadeira.velocidadeGiro = 9f;
             cadeira.zonaMortaGiro = 8f;
             cadeira.volumeMaximo = 0.16f;
             cadeira.velocidadeParaVolumeMaximo = 1.2f;
@@ -196,6 +196,8 @@ public class ControleExo : MonoBehaviour
         bool usarCadeira = modo == ModoMovimentoExo.Cadeira;
         var rigTransform = locomotion.rig != null ? locomotion.rig : locomotion.transform;
         locomotion.bodyRadius = usarCadeira ? 0.70f : 0.3f;
+        // Giro ~70% mais lento na cadeira (também para voz/EMOTIV via ApplyTurn).
+        locomotion.eegTurnSpeed = usarCadeira ? 9f : 6f;
         var controller = rigTransform.GetComponent<CharacterController>();
         if (controller != null)
         {
@@ -256,7 +258,7 @@ public class ControleExo : MonoBehaviour
         switch (modo)
         {
             case ModoControleExo.Voz: return "Voz (UDP 5006)";
-            case ModoControleExo.Emotiv: return "EMOTIV (UDP 5005)";
+            case ModoControleExo.Emotiv: return "EMOTIV (só IMU)";
             default: return "Joystick / Teclado";
         }
     }
