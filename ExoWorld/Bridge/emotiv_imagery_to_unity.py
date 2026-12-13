@@ -3,6 +3,7 @@ import collections
 import json
 import math
 import os
+import sys
 import queue
 import traceback
 import socket
@@ -1067,14 +1068,17 @@ class App:
             self.root.after(800, self.conectar)
         else:
             self.q.put(("status", "Conecte o headset e calibre a IMU", YELLOW))
-        # Garante que a janela apareca e seja redesenhada no macOS.
-        self.root.geometry("760x560")
-        self.root.deiconify()
-        self.root.update_idletasks()
-        self.root.update()
-        self.root.lift()
-        # Mantém a janela à frente do Unity: o gizmo precisa estar sempre visível.
-        self.root.after(1500, lambda: self.root.attributes("-topmost", True))
+        # No macOS a janela Tkinter pode ficar em branco. Esconde a GUI e usa
+        # o menu do Unity como interface gráfica de calibração.
+        if sys.platform == "darwin":
+            self.root.withdraw()
+        else:
+            self.root.geometry("760x560")
+            self.root.deiconify()
+            self.root.update_idletasks()
+            self.root.update()
+            self.root.lift()
+            self.root.after(1500, lambda: self.root.attributes("-topmost", True))
 
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.root.bind("<Escape>", lambda e: self.close())
