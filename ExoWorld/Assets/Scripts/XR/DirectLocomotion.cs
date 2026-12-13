@@ -236,6 +236,8 @@ public class DirectLocomotion : MonoBehaviour
         {
             raw = entradaModular.Estado.Movimento;
             ApplyTurn(entradaModular.Estado.Giro);
+            if (raw.sqrMagnitude > 0.0001f)
+                Debug.Log("[VOZ] modular aplicado: " + raw);
         }
 
         // Joystick/teclado são a única fonte de movimento (EEG desligado).

@@ -47,6 +47,9 @@ namespace SeriusGames.Entrada
                 foreach (var sinal in dispositivo.Coletar())
                     ProcessarSinal(sinal);
             }
+
+            if (Estado.Movimento.sqrMagnitude > 0.0001f || Mathf.Abs(Estado.Giro) > 0.0001f)
+                Debug.Log("[ROTEADOR] movimento=" + Estado.Movimento + " giro=" + Estado.Giro);
         }
 
         /// <summary>

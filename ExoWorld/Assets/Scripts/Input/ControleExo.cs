@@ -38,6 +38,7 @@ public class ControleExo : MonoBehaviour
     private EegUdpReceiver eeg;
     private VRCross.CadeiraC400Controller cadeira;
     private CameraHeightFix cameraFix;
+    public VRCross.Controle.CalibradorImuRemoto Calibrador { get; private set; }
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Inicializar()
@@ -69,6 +70,9 @@ public class ControleExo : MonoBehaviour
         if (voz == null) voz = gameObject.AddComponent<AdaptadorVozUdp>();
         voz.id = "Voz";
         voz.ativo = false;
+
+        Calibrador = GetComponent<VRCross.Controle.CalibradorImuRemoto>();
+        if (Calibrador == null) Calibrador = gameObject.AddComponent<VRCross.Controle.CalibradorImuRemoto>();
 
         roteador.dispositivos = new List<MonoBehaviour> { voz };
     }
