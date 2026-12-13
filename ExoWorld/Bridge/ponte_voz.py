@@ -238,13 +238,9 @@ def loop_vosk(caminho_modelo, mic_device=None):
                     if d["max_input_channels"] > 0]
 
         if mic_device is None:
+            # Sempre usa o microfone interno do Mac, quando disponivel.
             candidatos = [d for d in entradas
-                          if "780NC" in d["name"].upper()
-                          and int(d["default_samplerate"]) == 16000]
-            if not candidatos:
-                candidatos = [d for d in entradas
-                              if "JBL" in d["name"].upper()
-                              and int(d["default_samplerate"]) == 16000]
+                          if "MACBOOK" in d["name"].upper()]
             if candidatos:
                 return candidatos[0]
             return sd.query_devices(None, "input")
@@ -270,7 +266,9 @@ def loop_vosk(caminho_modelo, mic_device=None):
 
     try:
         info = escolher_microfone(mic_device)
-        sample_rate = int(info["default_samplerate"])
+        # O modelo Vosk e' treinado em 16 kHz. Forca 16 kHz para o Mac (48 kHz)
+        # e demais microfones, evitando reconhecimento acelerado/errado.
+        sample_rate = 16000
         device_index = info.get("index")
         print(f"[vosk] microfone: {info['name']} "
               f"({sample_rate} Hz, device {device_index})")
