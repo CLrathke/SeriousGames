@@ -1,256 +1,497 @@
-# Modularidade da entrada — como conectar qualquer sensor ao jogo
+# Modularidade de entrada — arquitetura, contratos e comunicação
 
-> Esta página explica, de forma visual e simples, como o VR_Cros (e o ExoWorld)
-> podem receber comandos de **IMU, voz, joystick serial/USB** sem reescrever o jogo.
-> A ideia é que **qualquer pessoa consiga trocar de dispositivo mexendo em uma tabela**,
-> não em código.
-
----
-
-## 1. A ideia em uma frase
-
-**O jogo não conhece o hardware. Ele conhece apenas “sinais” e “ações”.**
-Qualquer dispositivo que consiga enviar um sinal vira um controle válido.
+> Documento técnico da camada de entrada modular compartilhada entre `VR_Cros` e
+> `ExoWorld`. Descreve a organização dos módulos, os contratos entre eles e a
+> estrutura de comunicação (Unity ↔ pontes Python ↔ hardware), sem histórico de
+> implementação.
 
 ---
 
-## 2. Analogia: a tomada universal
+## 1. Objetivo e escopo
 
-Imagine uma **tomada padrão** na parede:
+A camada de entrada isola o jogo do hardware. O jogo não conhece dispositivos
+físicos; consome apenas `EstadoControle` produzido por um roteador. Qualquer
+fonte capaz de publicar `SinalEntrada` (IMU, voz, joystick, gamepad, joystick
+serial via ponte) torna-se um controle válido sem alteração do código do jogo.
 
-- O jogo é a **tomada**.
-- O dispositivo (IMU, voz, joystick) é o **aparelho**.
-- O adaptador é o **plugue certo** para aquela tomada.
-- O perfil é o **manual** dizendo qual botão faz o quê.
+Escopo deste documento:
 
-Você pode trocar o aparelho, mas a tomada continua a mesma.
+- pacote Unity `Shared/com.seriusgames.entrada`;
+- adaptadores Unity (IMU UDP, voz UDP, joystick/XR);
+- integração com `DirectLocomotion`;
+- orquestração de modos (`GerenciadorModoControle`, `ControleExo`);
+- comunicação UDP/JSON com pontes Python;
+- ponte EMOTIV (Cortex) e seus streams;
+- calibração remota e fail-safe.
+
+Fora do escopo: lógica de jogo (corrida, cronômetro, cone), renderização e
+física.
+
+---
+
+## 2. Modelo em camadas
 
 ```mermaid
-flowchart LR
-    A[Dispositivo físico<br/>IMU, voz, joystick] --> B[Adaptador<br/>tradutor]
-    B --> C[Sinal padrão<br/>SinalEntrada]
-    C --> D[Roteador<br/>maestro]
-    E[Perfil de entrada<br/>tabela de comandos] --> D
-    D --> F[Estado do controle<br/>movimento, giro, iniciar...]
-    F --> G[Jogo<br/>DirectLocomotion / CorridaCronometro]
+flowchart TB
+    subgraph HW["Hardware"]
+        H1[EMOTIV Insight]
+        H2[Microfone]
+        H3[Joystick / Gamepad / XR]
+        H4[Arduino / ESP32 serial]
+    end
+    subgraph BR["Ponte Python (Mac/PC)"]
+        P1[Cortex WS client]
+        P2[Filtro / calibração]
+        P3[UdpBridge]
+        P4[Listener de comandos UDP]
+    end
+    subgraph TR["Transporte"]
+        T1[UDP/JSON porta 5005..5008]
+    end
+    subgraph U["Unity"]
+        A[Adaptadores IDispositivoEntrada]
+        R[RoteadorEntrada + PerfilEntrada]
+        E[EstadoControle]
+        G[DirectLocomotion / jogo]
+    end
+    H1 --> P1 --> P2 --> P3 --> T1 --> A
+    H2 --> P4
+    H4 --> P4
+    H3 --> A
+    A --> R --> E --> G
 ```
 
----
-
-## 3. Antes e depois
-
-| Situação | Antes | Agora (Fase 1) |
-|---|---|---|
-| IMU | `EegUdpReceiver` fixo no `DirectLocomotion` | `AdaptadorImuUdp` publica sinais neutros |
-| Voz | não existia | pronto para entrar como adaptador |
-| Joystick serial/USB | não existia | pronto para entrar como adaptador |
-| Trocar dispositivo | editar código | editar um asset (`PerfilEntrada`) |
-| Movimento | direto no script | passa pelo `RoteadorEntrada` |
-| Segurança | dependia de `usarEeg` | tudo desligado por padrão |
+Regra central: **hardware e pontes publicam sinais; o roteador converte sinais
+em ações via perfil; o jogo consome apenas estado**.
 
 ---
 
-## 4. Os 6 personagens do sistema
+## 3. Módulo Unity: `com.seriusgames.entrada`
 
-### 4.1. Dispositivo físico
-É o hardware real:
+Pacote em `Shared/com.seriusgames.entrada` (referenciado em `manifest.json`
+como `file:../../Shared/com.seriusgames.entrada`). Assembly `SeriusGames.Entrada`.
 
-- IMU no braço/cabeça;
-- microfone para comandos de voz;
-- Arduino/ESP32 com joystick;
-- gamepad USB.
+### 3.1 Contrato de dispositivo
 
-**Ele não sabe nada do jogo.** Só envia dados.
+`Runtime/IDispositivoEntrada.cs`
 
-### 4.2. Adaptador
-É o “tradutor”. Cada dispositivo tem um adaptador que implementa
-`IDispositivoEntrada`.
+```csharp
+public interface IDispositivoEntrada
+{
+    string Id { get; }
+    bool Ativo { get; }
+    void Iniciar();
+    void Parar();
+    IEnumerable<SinalEntrada> Coletar();
+}
+```
 
-Exemplo já implementado:
+- `Id` deve coincidir com o campo `origem` do `PerfilEntrada`.
+- `Ativo == false` faz o roteador ignorar o dispositivo.
+- `Coletar()` retorna sinais do frame atual; vazio = sem comando.
 
-- `AdaptadorImuUdp`
+### 3.2 Tipos de dados
 
-O adaptador recebe dados (UDP, serial, voz) e transforma em `SinalEntrada`.
-
-### 4.3. Sinal padrão (`SinalEntrada`)
-É a “frase comum” que todos os dispositivos usam:
+`Runtime/SinalEntrada.cs`
 
 ```csharp
 public struct SinalEntrada
 {
-    public string Origem;   // "IMU", "Voz", "Joystick_USB"
-    public string Nome;     // "forward", "turn", "axisY", "iniciar"
-    public float Valor;     // -1..1 ou 0..1
-    public bool Fresco;     // sinal recente?
+    public string Origem;
+    public string Nome;
+    public float Valor;
+    public Vector3 Vetor;
+    public bool Fresco;
 }
 ```
 
-Exemplo:
-
-```text
-("IMU", "forward", 1.0, fresco=true)
-("Voz", "iniciar", 1.0, fresco=true)
-("Joystick_USB", "axisY", 0.73, fresco=true)
-```
-
-### 4.4. Perfil de entrada (`PerfilEntrada`)
-É o **dicionário de comandos**. Você edita no Inspector:
-
-| Origem | Sinal | Ação | Escala | Inverter | Zona morta |
-|---|---|---|---:|---|---:|
-| `IMU` | `forward` | `MovimentoY` | 1.0 | não | 0.15 |
-| `IMU` | `turn` | `Giro` | 0.5 | sim | 0.05 |
-| `Voz` | `iniciar` | `Iniciar` | 1.0 | — | 0.50 |
-| `Joystick_USB` | `axisY` | `MovimentoY` | 1.0 | sim | 0.15 |
-
-**Trocar de dispositivo = trocar ou editar esta tabela.**
-
-### 4.5. Roteador (`RoteadorEntrada`)
-É o “maestro”. A cada frame:
-
-1. Limpa o estado.
-2. Pergunta aos adaptadores ativos quais sinais chegaram.
-3. Aplica o perfil.
-4. Aplica zona morta, escala, inversão e limites.
-5. Publica um `EstadoControle`.
-
-### 4.6. Jogo
-O jogo não sabe de onde veio o comando. Ele só lê:
+`Runtime/AcaoEntrada.cs`
 
 ```csharp
-if (raw.sqrMagnitude <= 0.0001f && entradaModular != null)
-    raw = entradaModular.Estado.Movimento;
+public enum AcaoEntrada
+{
+    MovimentoY, Giro, Iniciar, Parar, Confirmar
+}
 ```
 
-Ou seja:
+`Runtime/EstadoControle.cs`
 
-- teclado/XR continuam com prioridade;
-- se estiverem parados, a entrada modular entra;
-- o movimento continua passando por `MoveWithInput`, com deadzone, suavização, histerese e bloqueio do cone.
+```csharp
+public class EstadoControle
+{
+    public Vector2 Movimento;
+    public float Giro;
+    public bool Iniciar, Parar, Confirmar;
+    public void Limpar();
+}
+```
+
+### 3.3 Perfil de entrada
+
+`Runtime/PerfilEntrada.cs` — `ScriptableObject` editável no Inspector.
+
+```csharp
+public class PerfilEntrada : ScriptableObject
+{
+    [Serializable]
+    public class Mapeamento
+    {
+        public string origem;      // id do dispositivo
+        public string sinal;       // nome do sinal
+        public AcaoEntrada acao;   // ação do jogo
+        public float escala;       // multiplicador
+        public bool inverter;      // inverte sinal
+        public float zonaMorta;    // limiar absoluto
+    }
+    public List<Mapeamento> mapeamentos;
+}
+```
+
+Cada linha é uma regra `origem + sinal -> acao`, com escala, inversão e zona
+morta. Trocar de hardware é trocar/editar este asset, não código.
+
+### 3.4 Roteador
+
+`Runtime/RoteadorEntrada.cs` — um por cena.
+
+Campos públicos:
+
+- `PerfilEntrada perfil`
+- `bool ativo` (padrão `true`, mas o jogo só o usa quando atribuído)
+- `bool usarEstadoExterno` (controle externo, ex.: `CadeiraRealControl`)
+- `List<MonoBehaviour> dispositivos`
+
+API:
+
+- `EstadoControle Estado { get; }`
+- `void DefinirEstado(EstadoControle)` — substitui o estado calculado
+- `void ProcessarSinal(SinalEntrada)` — aplicação de um sinal (público para testes)
+
+Ciclo por frame (`Update`):
+
+1. Se `usarEstadoExterno`, retorna sem limpar (preserva estado externo).
+2. `Estado.Limpar()`.
+3. Se `!ativo || perfil == null`, retorna (estado zerado).
+4. Para cada dispositivo ativo em `dispositivos` que implemente
+   `IDispositivoEntrada` e tenha `Ativo == true`, chama `Coletar()` e
+   `ProcessarSinal`.
+5. `ProcessarSinal` aplica, por mapeamento coincidente (`origem` e `sinal`):
+   - `valor = sinal.Valor * escala * (inverter ? -1 : 1)`
+   - descarta se `|valor| < zonaMorta`
+   - acumula em `Estado` conforme `acao`:
+     - `MovimentoY`: `Movimento.y = clamp(Movimento.y + valor, -1, 1)`
+     - `Giro`: `Giro = clamp(Giro + valor, -1, 1)`
+     - `Iniciar/Parar/Confirmar`: ativa se `valor > 0.5`
+
+### 3.5 Adaptadores Unity
+
+Implementam `IDispositivoEntrada`:
+
+- `AdaptadorImuUdp` (`Runtime/Adaptadores/AdaptadorImuUdp.cs`)
+  - Id configurável (ex.: `"IMU"`, `"EMOTIV"`)
+  - UDP JSON, porta configurável (5005/5007)
+  - publica sinais: `forward`, `turn`, `yaw`, `pitch`, `roll`
+  - expõe estado extra (Yaw, Pitch, Roll, Vivo, Focus, GateOpen, calibração)
+  - watchdog de freshness zera sinais sem pacote
+  - trava de segurança por foco (`gateOpen`)
+- `AdaptadorVozUdp` (`ExoWorld/.../AdaptadorVozUdp.cs`, `VR_Cros/.../AdaptadorVozUdp.cs`)
+  - Id `"Voz"`, porta 5006
+  - publica: `forward`, `backward`, `turn`, `iniciar`, `parar`
+- `AdaptadorJoystick` (`VR_Cros/.../AdaptadorJoystick.cs`)
+  - Id `"Joystick"`, leitura via Input System (XR/gamepad)
+  - publica: `axisY`, `axisX`, `iniciar`, `parar`
+
+Todos seguem o mesmo padrão: thread UDP de recepção + fila `ConcurrentQueue`,
+processamento na `Update`, `Coletar()` com `yield break` quando inativo ou sem
+sinal fresco.
 
 ---
 
-## 5. Fluxo de um comando (passo a passo)
+## 4. Integração com o jogo
 
-```mermaid
-sequenceDiagram
-    participant D as Dispositivo físico
-    participant A as Adaptador
-    participant S as SinalEntrada
-    participant R as RoteadorEntrada
-    participant P as PerfilEntrada
-    participant G as Jogo
+`ExoWorld/Assets/Scripts/XR/DirectLocomotion.cs`
 
-    D->>A: envia dado bruto (UDP/serial/voz)
-    A->>S: cria sinal padrão
-    S->>R: entrega sinal
-    P->>R: fornece mapeamento
-    R->>R: aplica zona morta, escala, inversão
-    R->>G: publica Estado.Movimento
-    G->>G: chama MoveWithInput()
+```csharp
+public RoteadorEntrada entradaModular;
+
+void Update()
+{
+    Vector2 raw = LerManual(); // teclado/XR
+
+    if (raw.sqrMagnitude <= 0.0001f && entradaModular != null && entradaModular.ativo)
+    {
+        raw = entradaModular.Estado.Movimento;
+        ApplyTurn(entradaModular.Estado.Giro);
+    }
+
+    // fluxo original (deadzone, histerese, suavização, bloqueio do cone)
+    ...
+}
 ```
+
+- teclado/XR têm prioridade (só entram quando manuais estão parados);
+- campo vazio (padrão) não altera comportamento;
+- `ApplyTurn` aplica giro modular no rig;
+- movimento continua passando por `MoveWithInput`.
+
+Flags adicionais em `DirectLocomotion` para modos analógicos diretos:
+
+- `aceitarControlesNativos`, `aceitarGiroModular`, `moverNaDirecaoDoRig`
+- `entradaModularDireta` (bypass de zona morta/confirmação duplicadas)
+- `rampaAceleracao` / `rampaDesaceleracao`
 
 ---
 
-## 6. Como integrar (passo a passo prático)
+## 5. Modos de controle e orquestração
 
-### 6.1. Abrir o projeto
-1. Abra o Unity Hub.
-2. Abra `SeriusGames/VR_Cros`.
-3. Abra a cena:
-   `Assets/VR_Cross/Scenes/Cena_Corredor.unity`
+### 5.1 VR_Cros
 
-### 6.2. Criar o perfil
-1. Menu: `SeriusGames → Criar Perfil de Entrada (IMU)`
-2. Arquivo criado:
-   `Assets/Settings/PerfilEntrada_IMU.asset`
+`VR_Cros/.../Controle/GerenciadorModoControle.cs`
 
-### 6.3. Criar o roteador
+Modos: `Joystick`, `Emotiv` (imagética), `Imu` (só IMU), `Voz`.
 
-**Atalho:** arraste o prefab pronto
-`Assets/VR_Cross/Prefabs/EntradaModular.prefab` para a cena. Ele já vem com
-perfil, roteador e adaptador IMU configurados.
+Responsabilidades:
 
-Ou manualmente:
+- liga/desliga adaptadores conforme modo;
+- ativa/desativa roteador (`entradaModular.ativo = modular`);
+- configura `DirectLocomotion` (controles nativos, giro modular, direção do rig);
+- persiste preferência em `PlayerPrefs` (`VRCross.ModoControle`);
+- expõe `AdaptadorImuAtual()` para o menu (estado de calibração).
 
-1. Crie um GameObject chamado `EntradaModular`.
-2. Adicione `RoteadorEntrada`.
-3. Arraste o perfil para o campo **Perfil**.
-4. Deixe **Ativo** ligado.
+`CadeiraRealControl` (modo `Imu`):
 
-### 6.4. Adicionar o adaptador IMU
-1. No mesmo GameObject, adicione `AdaptadorImuUdp`.
-2. Configure:
-   - `Id`: `IMU`
-   - `Port`: `5005`
-   - `Timeout`: `0.6`
-   - `Ativo`: desligado por enquanto
-3. Arraste esse GameObject para a lista **Dispositivos** do roteador.
+- assume o roteador via `usarEstadoExterno = true`;
+- publica estado analógico já filtrado pela ponte (`Yaw -> Giro`, `Pitch -> Movimento.y`);
+- fail-safe: zera estado se não houver pacote recente;
+- restaura roteador ao sair do modo.
 
-### 6.5. Conectar ao jogador
-1. Selecione o objeto com `DirectLocomotion`.
-2. Arraste `EntradaModular` para o campo **Entrada Modular**.
+### 5.2 ExoWorld
 
-### 6.6. Testar
-1. Dê Play com `AdaptadorImuUdp.Ativo = false`.
-   - O jogo deve se comportar exatamente como antes.
-2. Ligue a IMU e `AdaptadorImuUdp.Ativo = true`.
-3. O movimento externo só entra quando teclado/XR estão parados.
+`ExoWorld/Assets/Scripts/Input/ControleExo.cs`
 
-### 6.7. Validar
-- Menu: `SeriusGames → Verificacao entrada modular`
-- Resultado esperado:
+Cria em runtime (`RuntimeInitializeOnLoadMethod`) o `ControleExo`, que instancia
+roteador, `AdaptadorVozUdp`, `AdaptadorImuUdp` e `CalibradorImuRemoto`, e
+seleciona perfis dinâmicos (`CriarPerfilVoz`, `CriarPerfilImu`).
 
-```text
-[VERIFICACAO] 100% OK: nenhuma falha
-```
+Modos: `Joystick`, `Voz`, `Emotiv`.
 
 ---
 
-## 7. Formato esperado dos dispositivos externos
+## 6. Comunicação de rede
 
-Todos os dispositivos futuros podem falar o mesmo JSON por UDP:
+### 6.1 Transporte e portas
 
-### IMU
+| Porta | Direção | Uso |
+|---|---|---|
+| 5005 | Python → Unity | IMU modo imagética (yaw analógico com zona neutra) |
+| 5007 | Python → Unity | IMU modo "só IMU" (WSAD digital -1/0/+1) |
+| 5006 | Python → Unity | Voz (comandos) |
+| 5008 | Unity → Python | Comandos de calibração/heartbeat (`calibrar`, `estado`) e resposta de status |
+
+A ponte envia para 5005 e 5007 simultaneamente (`portas_udp`), para que o modo
+"IMU da cabeça" não fique mudo quando a ponte roda com porta padrão 5005.
+
+### 6.2 Pacote IMU (UDP, JSON)
+
+Enviado por `UdpBridge.send` (Python) e consumido por `AdaptadorImuUdp`.
 
 ```json
-{"device":"imu","forward":true,"turn":0.4,"yaw":0.2,"pitch":0.0,"roll":0.0,"vivo":true,"headVivo":true}
+{
+  "v": 4,
+  "seq": 123,
+  "t": 1700000000.0,
+  "device": "insight",
+  "source": "imagery",
+  "act": "neutral",
+  "pow": 0.0,
+  "forward": false,
+  "turn": 0.0,
+  "yaw": 0.12,
+  "pitch": 0.0,
+  "roll": -0.05,
+  "headVivo": true,
+  "vivo": true,
+  "quality": 1.0,
+  "calibAtiva": false,
+  "calibOk": true,
+  "calibFase": "",
+  "calibInstrucao": "",
+  "calibTempo": "",
+  "calibMensagem": "",
+  "focus": 0.8,
+  "gateOpen": true
+}
 ```
 
-### Voz
+Campos relevantes:
+
+- `v`: versão do protocolo (mínimo 3; 4 para sinais de cabeça/foco).
+- `seq`: sequência monotônica; adaptador descarta pacotes fora de ordem
+  (`seq <= ultimoSeq`), exceto reinício (`seq <= 1` ou `seq < ultimoSeq - 100`).
+- `forward`/`turn`: imagética (movimento e giro).
+- `yaw`/`pitch`/`roll`: orientação da cabeça normalizada (-1..1).
+- `headVivo`: cabeça calibrada e viva.
+- `vivo`: sinal de imagética válido.
+- `focus`/`gateOpen`: trava de segurança por foco.
+- campos `calib*`: estado de calibração espelhado para o menu in-game.
+
+### 6.3 Pacote voz (UDP, JSON)
+
+Consumido por `AdaptadorVozUdp`.
 
 ```json
-{"device":"voz","sinal":"iniciar","valor":1,"fresco":true}
+{
+  "v": 4,
+  "seq": 10,
+  "forward": true,
+  "backward": false,
+  "turn": 0.0,
+  "iniciar": false,
+  "parar": false,
+  "vivo": true
+}
 ```
 
-### Joystick serial/USB
+### 6.4 Comando e calibração (porta 5008)
+
+Unity → Python (`CalibradorImuRemoto`):
+
+- `{"cmd":"calibrar"}` — inicia calibração guiada.
+- `{"cmd":"estado"}` — heartbeat; mantém status visível em qualquer modo.
+
+Python → Unity (resposta `status`):
 
 ```json
-{"device":"joystick_usb","sinal":"axisY","valor":0.73,"fresco":true}
-{"device":"joystick_usb","sinal":"btn0","valor":1,"fresco":true}
+{
+  "tipo": "status",
+  "ponte": true,
+  "calibAtiva": false,
+  "calibOk": true,
+  "calibFase": "",
+  "calibInstrucao": "",
+  "calibTempo": "",
+  "calibMensagem": "",
+  "cabecaConectada": true,
+  "somenteMot": false,
+  "udpPort": 5005,
+  "cmdPort": 5008,
+  "mensagemPonte": "Ponte ativa."
+}
 ```
 
-O Unity não precisa conhecer o hardware: basta um adaptador que implemente
-`IDispositivoEntrada` e publique `SinalEntrada`.
+O heartbeat é enviado periodicamente (1 s normal, 0.25 s durante calibração) e
+a ponte é considerada offline se não responder em 3 s.
+
+### 6.5 Freshness e watchdog
+
+- `AdaptadorImuUdp.timeout` (0.6 s) e `AdaptadorVozUdp.timeout` (0.6 s):
+  sem pacote recente, sinais são zerados (`frente=false`, `giro=0`, etc.).
+- `Recebendo`/`Vivo` expõem o estado de freshness.
+- `CadeiraRealControl` também verifica `atual.Vivo` e zera o estado.
+- Python: `STALE_S = 3.0` para considerar headset sem dados.
 
 ---
 
-## 8. Segurança e padrão desligado
+## 7. Ponte Python (EMOTIV)
 
-- `entradaModular` vem vazio por padrão.
-- `AdaptadorImuUdp.ativo` vem `false`.
-- Teclado/XR têm prioridade.
-- O movimento continua passando por `MoveWithInput`.
-- O cronômetro do VR_Cros continua começando na **2ª passagem**.
-- O bloqueio do cone e a regra de Y da rampa não foram alterados.
+Arquivo principal: `ExoWorld/Bridge/emotiv_imagery_to_unity.py`
+(wrappers: `emotiv_imu_to_unity.py` com `--somente-mot`).
+
+### 7.1 Fluxo
+
+1. Conexão WebSocket ao Cortex (`wss://localhost:6868`).
+2. `getUserLogin` → `hasAccessRight`/`requestAccess` → `authorize`.
+3. `queryHeadsets` / `controlDevice connect`.
+4. Carrega perfil de imagética (`PERFIL_MC = "christian"`) quando não
+   `somente_mot`.
+5. `createSession` + `subscribe` aos streams.
+6. Loop de leitura: processa mensagens `met`, `com`, `mot`, publica via
+   `UdpBridge`, envia diagnóstico.
+
+### 7.2 Streams
+
+| Stream | Conteúdo | Uso |
+|---|---|---|
+| `met` | foco/atenção (`attention`, `eng`, ...) | trava de segurança (`FocusGate`) |
+| `mot` | quaternion, ACC, GYRO, MAG (IMU) | orientação da cabeça, filtro de direção |
+| `com` | imagética (`push`/`neutral`, `pow`) | comando de movimento no modo imagética |
+
+Modo `somente_mot`: inscreve apenas `met` + `mot` (sem `com` nem perfil).
+
+### 7.3 Calibração da IMU
+
+Calibração guiada em 6 fases (postura neutra, direita, esquerda, cima, baixo,
+inclinção). Gera:
+
+- `qcal`: quaternion de referência;
+- `mapa`: mapeamento de eixos;
+- `tilt`: calibração por gravidade (para o modo "só IMU");
+- `sinais`: sinais de eixo (+1/-1).
+
+Persistida em `calibracao_imu.json`. Compartilhada entre execuções.
+
+Compensação de deriva: snap inicial após ~2 s de estabilidade, depois EMA lenta
+(`tau ~30 s`). Botão "Recentrar" força snap imediato.
+
+### 7.4 Filtro analógico (modo "só IMU")
+
+`FiltroDirecao` (Python, portado de `controle_imu.py`):
+
+- entrada: pitch/roll em graus (via `insight_tilt.angulos_por_calib`);
+- mediana das últimas N amostras (tremor);
+- histerese: entra em `libera` (15°), solta abaixo de `solta` (9°);
+- `dwell` (0.12 s) evita pico isolado;
+- `margem` (5°) evita oscilação entre eixos;
+- parada imediata (sem dwell);
+- velocidade proporcional ao ângulo entre `libera` e `max_ang` (35°);
+- só o eixo dominante ativo.
+
+Saída: `(pitch_cmd, turn_cmd)` em -1..1, enviada no campo `turn`/`yaw` do
+pacote (porta 5007) e consumida por `CadeiraRealControl` sem filtro duplicado.
+
+### 7.5 UdpBridge (dual-port)
+
+`UdpBridge.send` monta o pacote uma vez e envia para todas as portas. A porta
+principal (5005) recebe yaw analógico com zona neutra; as demais (5007)
+recebem WSAD digital. Imagética não depende da IMU/calibração.
 
 ---
 
-## 9. Para quem é da área (detalhes técnicos)
+## 8. Fail-safe e segurança
 
-### Estrutura do pacote
+- `entradaModular` vazio por padrão → jogo inalterado.
+- Adaptadores `ativo = false` por padrão → não abrem socket nem produzem
+  comando.
+- Teclado/XR têm prioridade sobre entrada modular.
+- Watchdog zera sinais quando a ponte para de enviar.
+- `CadeiraRealControl` zera estado se não houver pacote recente.
+- Trava de foco (`gateOpen`): sem foco, nenhum sinal é publicado.
+- Movimento continua passando por `MoveWithInput` (deadzone, histerese,
+  suavização, bloqueio do cone).
+- Cronômetro do VR_Cros continua começando na 2ª passagem; regra do cone não
+  alterada.
 
-```text
+---
+
+## 9. Extensão: novo dispositivo
+
+1. Criar classe implementando `IDispositivoEntrada`.
+2. Publicar `SinalEntrada` com `Origem` = id do dispositivo e `Nome` de sinal
+   coerente com o perfil.
+3. Adicionar o componente ao GameObject `EntradaModular` e à lista
+   `RoteadorEntrada.dispositivos`.
+4. Criar/editar `PerfilEntrada` com mapeamentos `origem + sinal -> acao`.
+5. Ligar `ativo` do adaptador e do roteador.
+
+Para dispositivo serial/USB/voz via ponte: implementar adaptador UDP genérico
+que converta o JSON da ponte em `SinalEntrada`, reutilizando `AdaptadorImuUdp`
+ou `AdaptadorVozUdp` como template.
+
+---
+
+## 10. Mapa de arquivos
+
+```
 Shared/com.seriusgames.entrada/
   package.json
   Runtime/
@@ -264,113 +505,60 @@ Shared/com.seriusgames.entrada/
   Editor/
     CriarPerfilEntrada.cs
     VerificacaoEntradaModular.cs
-```
 
-### Referência no projeto
+ExoWorld/Assets/Scripts/
+  Input/ControleExo.cs
+  Input/AdaptadorVozUdp.cs
+  XR/DirectLocomotion.cs
 
-Em `Packages/manifest.json`:
+VR_Cros/Assets/VR_Cross/
+  Scripts/Controle/
+    GerenciadorModoControle.cs
+    CadeiraRealControl.cs
+    CalibradorImuRemoto.cs
+    AdaptadorJoystick.cs
+    AdaptadorVozUdp.cs
+  Editor/
+    ConfigurarControleCompleto.cs
 
-```json
-"com.seriusgames.entrada": "file:../../Shared/com.seriusgames.entrada"
-```
-
-### Interface
-
-```csharp
-public interface IDispositivoEntrada
-{
-    string Id { get; }
-    bool Ativo { get; }
-    void Iniciar();
-    void Parar();
-    IEnumerable<SinalEntrada> Coletar();
-}
-```
-
-### Integração mínima no `DirectLocomotion`
-
-```csharp
-using SeriusGames.Entrada;
-
-public RoteadorEntrada entradaModular;
-
-void Update()
-{
-    Vector2 raw = LerManual();
-
-    if (raw.sqrMagnitude <= 0.0001f && entradaModular != null)
-        raw = entradaModular.Estado.Movimento;
-
-    // resto do fluxo original permanece igual
-}
-```
-
-### Testes
-
-O editor injeta sinais falsos no roteador e verifica:
-
-- zona morta;
-- escala e inversão;
-- roteador desligado;
-- sinal não fresco;
-- origem/sinal fora do perfil;
-- comando de voz;
-- soma limitada a 1;
-- ausência de perfil.
-
----
-
-## 10. Próximas fases
-
-### Fase 2 — joystick serial/USB
-
-- ponte Python lê serial (`AXIS_Y=0.73;BTN0=1`);
-- converte para JSON UDP;
-- Unity usa o mesmo adaptador genérico.
-
-### Fase 3 — voz
-
-- ponte Python com Vosk offline em português;
-- comandos como `iniciar`, `parar`, `esquerda`;
-- mesmo JSON UDP.
-
-```mermaid
-flowchart LR
-    A[Arduino/ESP32] --> B[Ponte Python serial->UDP]
-    B --> C[AdaptadorJoystickUdp]
-    D[Microfone] --> E[Ponte Vosk->UDP]
-    E --> F[AdaptadorVozUdp]
-    C --> G[RoteadorEntrada]
-    F --> G
-    G --> H[DirectLocomotion]
+ExoWorld/Bridge/
+  emotiv_imagery_to_unity.py
+  emotiv_imu_to_unity.py
+  ponte_voz.py
+  imu_head.py
+  insight_tilt.py
 ```
 
 ---
 
-## 11. FAQ
+## 11. Tabela de portas e identificadores
 
-### Preciso programar para trocar de dispositivo?
-Não. Você edita o `PerfilEntrada` e liga/desliga o adaptador.
-
-### Posso usar dois dispositivos ao mesmo tempo?
-Sim. O roteador soma os sinais e limita o resultado a 1.
-
-### Isso muda a corrida do VR_Cros?
-Não. O cronômetro continua começando na 2ª passagem e o cone continua parando o tempo.
-
-### Isso cria controles novos?
-Não. Continuam apenas `DirectLocomotion`, `CameraHeightFix`, `RampGroundFollow`, `FootstepController`, `CharacterController` e `XR Origin`.
-
-### E se a ponte parar de enviar dados?
-O watchdog zera o sinal. O jogador para, em vez de ficar andando sozinho.
+| Identificador | Tipo | Valor |
+|---|---|---|
+| `IMU` / `EMOTIV` | origem (perfil) | adaptador IMU |
+| `Voz` | origem (perfil) | adaptador de voz |
+| `Joystick` | origem (perfil) | adaptador joystick |
+| `MovimentoY`, `Giro` | ação | movimento/giro |
+| `Iniciar`, `Parar`, `Confirmar` | ação | comandos discretos |
+| `forward`, `turn`, `yaw`, `pitch`, `roll` | sinal IMU | — |
+| `forward`, `backward`, `turn`, `iniciar`, `parar` | sinal voz | — |
+| `axisY`, `axisX`, `iniciar`, `parar` | sinal joystick | — |
+| 5005 | porta UDP | IMU imagética |
+| 5006 | porta UDP | voz |
+| 5007 | porta UDP | IMU "só IMU" |
+| 5008 | porta UDP | comando/calibração |
 
 ---
 
-## 12. Resumo final
+## 12. Referências de código
 
-```text
-Hardware -> Adaptador -> SinalEntrada -> RoteadorEntrada + PerfilEntrada -> EstadoControle -> Jogo
-```
-
-A modularidade está em **não deixar o jogo conhecer o hardware**.
-O jogo só conhece sinais e ações. O resto é configuração.
+- `Shared/com.seriusgames.entrada/Runtime/RoteadorEntrada.cs` — roteador.
+- `Shared/com.seriusgames.entrada/Runtime/PerfilEntrada.cs` — perfil.
+- `Shared/com.seriusgames.entrada/Runtime/Adaptadores/AdaptadorImuUdp.cs` — IMU.
+- `ExoWorld/Assets/Scripts/Input/AdaptadorVozUdp.cs` — voz.
+- `VR_Cros/Assets/VR_Cross/Scripts/Controle/AdaptadorJoystick.cs` — joystick.
+- `ExoWorld/Assets/Scripts/XR/DirectLocomotion.cs` — consumo de estado.
+- `VR_Cros/Assets/VR_Cross/Scripts/Controle/GerenciadorModoControle.cs` — orquestração.
+- `VR_Cros/Assets/VR_Cross/Scripts/Controle/CadeiraRealControl.cs` — estado externo.
+- `VR_Cros/Assets/VR_Cross/Scripts/Controle/CalibradorImuRemoto.cs` — calibração.
+- `ExoWorld/Bridge/emotiv_imagery_to_unity.py` — ponte EMOTIV.
