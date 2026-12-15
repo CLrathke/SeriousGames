@@ -1,3 +1,11 @@
+# Modularidade de entrada — arquitetura, contratos e comunicação
+
+> Documento técnico da camada de entrada modular compartilhada entre `VR_Cros` e
+> `ExoWorld`. Descreve a organização dos módulos, os contratos entre eles e a
+> estrutura de comunicação (Unity ↔ pontes Python ↔ hardware), sem histórico de
+> implementação.
+
+---
 
 ## 1. Objetivo e escopo
 
